@@ -189,6 +189,40 @@ test('กฎการจองและสิทธิ์บน PostgreSQL', asy
     await action('cancel', refreshed.id);
     assert.deepEqual((await tvSchedule()).counts, { [day]: 1 });
   });
+
+  await t.test('ปฏิทินรายวันแสดงข้อมูลติดต่อให้บัญชีระบบ และคงข้อมูลจอทีวีแยกกัน', async () => {
+    await db.exec('reset role');
+    await db.exec(await schema('07-calendar-booking-details.sql'));
+    const day = (await get("select ((now() at time zone 'Asia/Bangkok')::date)::text as day"))[0].day;
+    const details = (date = day) => rpc('calendar_booking_details', '$1', [date]);
+
+    await db.exec('set role anon');
+    await assert.rejects(details(), /permission denied/);
+    await auth(randomUUID());
+    await assert.rejects(details(), /ไม่มีสิทธิ์/);
+    const anotherUser = randomUUID();
+    await db.exec('reset role');
+    await db.query('insert into auth.users(id) values ($1)', [anotherUser]);
+    await auth(anotherUser);
+    const rows = await details();
+    assert.deepEqual(rows.map((item) => [item.title, item.status]), [
+      ['รายละเอียดที่ใช้ภายใน', 'approved'], ['ยังรออนุมัติ', 'pending'],
+    ]);
+    assert.deepEqual(Object.keys(rows[0]).sort(),
+      ['actual_user', 'booker_name', 'end_time', 'id', 'phone', 'room_id', 'start_time', 'status', 'title']);
+    assert.equal(rows[0].room_id, first.id);
+    assert.equal(rows[0].booker_name, payload.booker_name);
+    assert.equal(rows[0].phone, payload.phone);
+    assert.deepEqual(await details('2099-01-01'), []);
+    await assert.rejects(details(null), /วันที่ไม่ถูกต้อง/);
+
+    await auth(admin);
+    assert.deepEqual(await details(), rows);
+    const tv = await rpc('admin_tv_schedule', '$1,$2', [day, day]);
+    assert.deepEqual(tv.selected_day.map((item) => item.title), ['อื่นๆ']);
+    assert.ok(tv.selected_day.every((item) => !('phone' in item) && !('booker_name' in item)));
+  });
+
   await t.test('กติกาเวลาจองมีผลกับทุกสิทธิ์ และแจ้งเตือนครั้งเดียวต่อคำขอ', async () => {
     await db.exec('reset role');
     const [{ id: locked }] = await get("select id from public.rooms where name = 'ห้องบรรยาย 3/1-2'");

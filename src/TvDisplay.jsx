@@ -19,8 +19,8 @@ const periodLabels = { day: 'รายวัน', week: 'รายสัปด�
 const dayLabels = ['จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.', 'อา.'];
 const statusLabels = { live: 'กำลังประชุม', upcoming: 'ยังไม่เริ่ม', ended: 'สิ้นสุดแล้ว' };
 
-function useSchedule(from, to, currentDay) {
-  const key = [from, to, currentDay].join('/');
+function useSchedule(from, to, anchor, currentDay) {
+  const key = [from, to, anchor, currentDay].join('/');
   const [snapshot, setSnapshot] = useState({ key: '', data: null, error: '', updatedAt: null });
 
   useEffect(() => {
@@ -30,7 +30,14 @@ function useSchedule(from, to, currentDay) {
       if (fetching) return;
       fetching = true;
       try {
-        const data = await rpc('admin_tv_schedule', { p_from: from, p_to: to });
+        const [range, day] = await Promise.all([
+          rpc('admin_tv_schedule', { p_from: from, p_to: to }),
+          from !== to && anchor !== currentDay
+            ? rpc('admin_tv_schedule', { p_from: anchor, p_to: anchor })
+            : null,
+        ]);
+        const selectedDay = from === to ? range.selected_day : day?.selected_day ?? range.today;
+        const data = { counts: range.counts, selectedDay };
         if (active) setSnapshot({ key, data, error: '', updatedAt: new Date() });
       } catch (failure) {
         if (active) setSnapshot((previous) => ({
@@ -52,7 +59,7 @@ function useSchedule(from, to, currentDay) {
       window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
     };
-  }, [from, to, currentDay, key]);
+  }, [from, to, anchor, currentDay, key]);
 
   return snapshot.key === key ? snapshot : { data: null, error: '', updatedAt: null };
 }
@@ -75,15 +82,12 @@ export function TvDisplay({ onClose }) {
   const anchor = selected ?? currentDay;
   const clock = thaiClock.format(now);
   const [from, to] = periodBounds(anchor, period);
-  const { data, error, updatedAt } = useSchedule(from, to, currentDay);
-  const todayItems = (data?.today ?? []).map((item) => ({
+  const { data, error, updatedAt } = useSchedule(from, to, anchor, currentDay);
+  const isToday = anchor === currentDay;
+  const dailyItems = (data?.selectedDay ?? []).map((item) => ({
     ...item, status: statusFor(item, currentDay, clock),
   }));
-  const liveCount = todayItems.filter((item) => item.status === 'live').length;
-  const remaining = todayItems.filter((item) => item.status !== 'ended');
-  const dailyItems = (data?.selected_day ?? []).map((item) => ({
-    ...item, status: statusFor(item, currentDay, clock),
-  }));
+  const liveCount = dailyItems.filter((item) => item.status === 'live').length;
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 5000);
@@ -173,25 +177,24 @@ export function TvDisplay({ onClose }) {
         {!data && !error && <Loading />}
         {data && (period === 'day'
           ? <TvAgenda key={anchor} items={dailyItems} empty="ไม่มีรายการจองที่อนุมัติในวันที่เลือก" />
-          : <TvGrid from={from} to={to} period={period} counts={data.counts} currentDay={currentDay} onSelect={showDay} />)}
+          : <TvGrid from={from} to={to} period={period} counts={data.counts} currentDay={currentDay} selectedDay={anchor} onSelect={showDay} />)}
       </section>
 
-      <aside className="tv-panel tv-side" aria-labelledby="tv-today">
+      <aside className="tv-panel tv-side" aria-labelledby="tv-selected-schedule">
         <div className="tv-panel-top">
-          <div className="tv-heading"><Clock3 size={21} /><h2 id="tv-today">กำหนดการวันนี้</h2></div>
-          {data && <span className="tv-live-count"><i />กำลังประชุม {liveCount.toLocaleString('th-TH')} รายการ</span>}
+          <div className="tv-heading"><Clock3 size={21} /><h2 id="tv-selected-schedule">{isToday ? 'กำหนดการวันนี้' : 'กำหนดการวันที่เลือก'}</h2></div>
+          {data && isToday && <span className="tv-live-count"><i />กำลังประชุม {liveCount.toLocaleString('th-TH')} รายการ</span>}
         </div>
-        <p className="tv-today-date">{formatDate(currentDay, true)}</p>
+        <p className="tv-today-date">{formatDate(anchor, true)}</p>
         {!data && !error && <Loading />}
-        {data && <TvAgenda key={currentDay} items={remaining}
-          empty={todayItems.length ? 'การประชุมวันนี้สิ้นสุดแล้ว' : 'วันนี้ยังไม่มีการจองที่อนุมัติ'} />}
+        {data && <TvAgenda key={anchor} items={dailyItems} empty="ไม่มีรายการจองที่อนุมัติในวันที่เลือก" />}
       </aside>
     </div>
     {updatedAt && <p className="tv-updated">ข้อมูลล่าสุด {thaiClock.format(updatedAt)} น.</p>}
   </main>;
 }
 
-function TvGrid({ from, to, period, counts, currentDay, onSelect }) {
+function TvGrid({ from, to, period, counts, currentDay, selectedDay, onSelect }) {
   const start = period === 'month' ? periodBounds(from, 'week')[0] : from;
   const end = period === 'month' ? periodBounds(to, 'week')[1] : to;
   const dates = [];
@@ -203,6 +206,7 @@ function TvGrid({ from, to, period, counts, currentDay, onSelect }) {
       const count = counts[date] ?? 0;
       return <button key={date} className={'tv-day' + (inRange ? '' : ' outside')}
         aria-current={date === currentDay ? 'date' : undefined}
+        aria-pressed={date === selectedDay}
         aria-label={formatDate(date, true) + (inRange ? ' จอง ' + count + ' รายการ' : '')}
         onClick={() => onSelect(date)}>
         <strong>{dateObject(date).getUTCDate()}</strong>

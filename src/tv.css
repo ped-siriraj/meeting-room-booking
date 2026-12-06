@@ -59,7 +59,9 @@
   display: grid; place-items: center; align-content: center; line-height: 1.25;
 }
 .tv-day strong { font-size: clamp(1.04rem, 1.65vw, 2.35rem); font-variant-numeric: tabular-nums; }
-.tv-day:hover, .tv-day[aria-current] { border-color: #b3c6ff; background: #34548f; }
+.tv-day:hover, .tv-day[aria-current] { border-color: #b3c6ff; }
+.tv-day:hover, .tv-day[aria-pressed="true"] { background: #34548f; }
+.tv-day[aria-pressed="true"] { border-color: #b3c6ff; box-shadow: inset 0 0 0 1px #b3c6ff; }
 .tv-day[aria-current] strong { color: #fff; }
 .tv-day.outside { opacity: .64; }
 .tv-day .has-bookings { color: #def3ff; font-size: .82em; font-weight: 750; }

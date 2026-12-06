@@ -80,12 +80,19 @@ export function Calendar({ onBook }) {
   const [anchor, setAnchor] = useState(today);
   const [roomId, setRoom] = useState('');
   const { from, to, data, loading, error } = useOverview(anchor, 'month');
+  const details = useLoad(anchor, () => rpc('calendar_booking_details', { p_date: anchor }));
+  const daily = details.data ?? data?.slots.filter((slot) => slot.booking_date === anchor) ?? [];
+  const byRoom = new Map();
+  for (const item of daily) {
+    if (!byRoom.has(item.room_id)) byRoom.set(item.room_id, []);
+    byRoom.get(item.room_id).push(item);
+  }
   const gridStart = periodBounds(from, 'week')[0];
   const gridEnd = periodBounds(to, 'week')[1];
   const days = [];
   for (let date = gridStart; date <= gridEnd; date = addDays(date, 1)) days.push(date);
   const booked = new Set(data?.slots.map((slot) => slot.room_id));
-  const active = data?.rooms.filter((room) => room.is_active || booked.has(room.id)) ?? [];
+  const active = data?.rooms.filter((room) => room.is_active || booked.has(room.id) || byRoom.has(room.id)) ?? [];
   const selectedRoom = active.some((room) => room.id === roomId) ? roomId : '';
   const counts = new Map();
   for (const slot of data?.slots ?? []) {
@@ -94,10 +101,10 @@ export function Calendar({ onBook }) {
     }
   }
   const filteredRooms = active.filter((room) => !selectedRoom || room.id === selectedRoom);
-  const daily = data?.slots.filter((slot) => slot.booking_date === anchor) ?? [];
+  filteredRooms.sort((a, b) => Number(byRoom.has(b.id)) - Number(byRoom.has(a.id)));
 
   return <>
-    <PageTitle title="ปฏิทินห้องประชุม" subtitle="เลือกวันที่เพื่อดูช่วงเวลาที่มีการจองแยกตามห้อง" />
+    <PageTitle title="ปฏิทินห้องประชุม" subtitle="เลือกวันที่เพื่อดูรายละเอียดการจองแยกตามห้อง" />
     <div className="calendar-layout">
       <section className="panel calendar-panel">
         <div className="section-heading calendar-heading">
@@ -130,11 +137,12 @@ export function Calendar({ onBook }) {
             <option value="">ทุกห้องประชุม</option>{active.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}
           </select>
         </label>}
-        {loading && <Loading />}
+        {(loading || details.loading) && <Loading />}
+        <Message>{details.error && 'โหลดรายละเอียดการจองไม่ได้ · ' + details.error}</Message>
         {data && !filteredRooms.length && <Empty>ไม่มีห้องในช่วงที่เลือก</Empty>}
         <div className="agenda">
           {filteredRooms.map((room) => {
-            const items = daily.filter((item) => item.room_id === room.id);
+            const items = byRoom.get(room.id) ?? [];
             const lock = rules.data?.locks.find((item) => item.enabled && item.room_id === room.id);
             return <article key={room.id}>
               <div className="agenda-room"><strong>{room.name}</strong>
@@ -144,9 +152,19 @@ export function Calendar({ onBook }) {
               </div>
               {!room.is_active && <p className="muted">ปิดใช้งาน</p>}
               {room.is_active && lock && <p className="notice warning">ล็อกทุกวัน {roomLockText(lock)}</p>}
-              {room.is_active && !items.length && <p className="available">ไม่มีรายการจองวันนี้</p>}
-              {items.map((item, i) => <div className="agenda-event" key={i}>
-                <span>{timeRange(item)}</span><Status value={item.status} />
+              {room.is_active && !items.length && !details.loading && <p className="available">ไม่มีรายการจองในวันที่เลือก</p>}
+              {items.map((item, i) => <div className="mt-2 border-t border-slate-200 pt-2 pb-1" key={item.id ?? i}>
+                <div className="agenda-event">
+                  <span>{timeRange(item)}</span><Status value={item.status} />
+                </div>
+                {item.id && <>
+                  <h3 className="mt-1 font-semibold break-words">{item.title}</h3>
+                  <dl className="mt-1 text-sm break-words">
+                    <div><dt className="inline font-medium">ผู้จอง</dt> <dd className="inline">{item.booker_name || '—'}</dd></div>
+                    <div><dt className="inline font-medium">ผู้ใช้งานจริง</dt> <dd className="inline">{item.actual_user || '—'}</dd></div>
+                    <div><dt className="inline font-medium">เบอร์โทรผู้จอง</dt> <dd className="inline">{item.phone || '—'}</dd></div>
+                  </dl>
+                </>}
               </div>)}
             </article>;
           })}
