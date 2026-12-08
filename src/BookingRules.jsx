@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Clock3, LockKeyhole } from 'lucide-react';
+import { Clock3, LockKeyhole, Mail } from 'lucide-react';
 import { explain, rpc } from './api';
 import { Field, Loading, Message, PageTitle, Pager, useLoad } from './common';
 import { formatDate, timeRange, timeText } from './domain';
@@ -25,7 +25,7 @@ export function BookingRules({ rooms }) {
   const roomLock = savedLocks[roomId] ?? locks.find((entry) => entry.room_id === roomId);
 
   return <>
-    <PageTitle title="ตั้งค่าเวลาจอง" subtitle="กำหนดเวลาจองทุกวันและช่วงล็อกของแต่ละห้อง ตามเวลาไทย" />
+    <PageTitle title="ตั้งค่าเวลาจอง" subtitle="จัดการเวลาจอง ช่วงล็อก และอีเมลแจ้งเตือน" />
     {rules.loading && <Loading />}
     <Message>{rules.error}</Message>
     {rules.data && <div className="booking-layout">
@@ -55,6 +55,7 @@ export function BookingRules({ rooms }) {
               onSaved={refresh} />
           </div>}
         </section>
+        <BookingEmailSettings />
       </div>
       <section className="panel">
         <div className="section-heading"><h2>คิวเดิมที่อยู่นอกกติกา</h2></div>
@@ -75,6 +76,53 @@ export function BookingRules({ rooms }) {
       </section>
     </div>}
   </>;
+}
+
+function BookingEmailSettings() {
+  const { data, loading, error } = useLoad('booking-email-settings',
+    () => rpc('admin_get_booking_email_settings', {}));
+  return <section className="panel">
+    <div className="section-heading"><h2>อีเมลแจ้งเตือน</h2><Mail size={20} /></div>
+    {loading && <Loading />}
+    <Message>{error}</Message>
+    {data && <BookingEmailForm settings={data} />}
+  </section>;
+}
+
+function BookingEmailForm({ settings }) {
+  const [enabled, setEnabled] = useState(settings.enabled);
+  const [email, setEmail] = useState(settings.admin_email ?? '');
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+
+  async function submit(event) {
+    event.preventDefault();
+    setBusy(true);
+    setResult(null);
+    try {
+      await rpc('admin_save_booking_email_settings', { p_enabled: enabled, p_admin_email: email.trim() || null });
+      setResult({ success: 'บันทึกการตั้งค่าอีเมลแล้ว' });
+    } catch (error) { setResult({ error: explain(error) }); }
+    finally { setBusy(false); }
+  }
+
+  return <form onSubmit={submit}>
+    <fieldset className="stack" disabled={busy}>
+      <label className="switch">
+        <input type="checkbox" role="switch" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+        <span aria-hidden="true" />เปิดส่งอีเมลแจ้งเตือน
+      </label>
+      <Field label="อีเมล Admin ที่รับคำขอใหม่">
+        <input type="email" value={email} maxLength={254} required={enabled} onChange={(e) => setEmail(e.target.value)} />
+      </Field>
+      <p className="muted">ระบุอีเมลบัญชี Admin หนึ่งคน เมื่ออนุมัติ ระบบส่งอีเมลไปยังอีเมลที่ระบุในรายการจอง</p>
+    </fieldset>
+    <Message>{result?.error}</Message>
+    <Message type="success">{result?.success}</Message>
+    <div className="actions mt-4"><button className="btn primary" disabled={busy}>
+      {busy ? 'กำลังบันทึก…' : 'บันทึกการตั้งค่าอีเมล'}
+    </button></div>
+  </form>;
 }
 
 function TimeRuleForm({ start, end, active, save, onSaved }) {

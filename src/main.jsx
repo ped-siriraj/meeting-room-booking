@@ -129,7 +129,10 @@ function SessionApp({ session }) {
   const isAdmin = profile.data?.role === 'admin';
   const [roomRevision, setRoomRevision] = useState(0);
   const rooms = useLoad([session.user.id, profile.data?.role, roomRevision].join('/'), loadRooms, true);
-  const [page, setPage] = useState('dashboard');
+  const [page, setPage] = useState(() => {
+    const view = new URLSearchParams(window.location.search).get('view');
+    return view === 'queue' || view === 'history' ? view : 'dashboard';
+  });
   const [tvRequested, setTvRequested] = useState(() => window.location.hash === '#tv');
   const isTv = isAdmin && tvRequested;
   const [draft, setDraft] = useState({ key: 0, duplicate: null, prefill: null });

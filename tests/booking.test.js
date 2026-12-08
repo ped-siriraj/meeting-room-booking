@@ -272,4 +272,114 @@ test('กฎการจองและสิทธิ์บน PostgreSQL', asy
     assert.equal((await preview({ ...oldForm, end_time: '08:30' }, [dates[1]]))[0].state, 'available');
     assert.equal((await preview(outside, [dates[1]]))[0].state, 'blocked');
   });
+  await t.test('อีเมลคำขอและผลอนุมัติจัดกลุ่มตามรายการ สิทธิ์ถูกต้อง และรับงานซ้ำได้อย่างปลอดภัย', async () => {
+    await db.exec('reset role');
+    await db.exec(await schema('08-booking-email.sql'));
+    await db.query('update auth.users set email = $1 where id = $2', ['admin@example.test', admin]);
+    const settings = () => rpc('admin_get_booking_email_settings', '', []);
+    const save = (enabled, email) => rpc('admin_save_booking_email_settings', '$1,$2', [enabled, email]);
+    await auth(user);
+    await assert.rejects(settings(), /ไม่มีสิทธิ์/);
+    await assert.rejects(save(true, 'admin@example.test'), /ไม่มีสิทธิ์/);
+    await assert.rejects(db.exec('select * from public.claim_booking_emails()'), /permission denied/);
+    await assert.rejects(db.exec('select * from public.booking_email_outbox'), /permission denied/);
+
+    await auth(admin);
+    assert.deepEqual(await settings(), { enabled: false, admin_email: null });
+    await assert.rejects(save(true, 'other@example.test'), /บัญชีผู้ดูแล/);
+    await save(true, ' Admin@example.test ');
+    const dates = ['2099-03-02', '2099-03-09'];
+    const form = { ...payload, display_title: 'ประชุมรายสัปดาห์' };
+    const request = randomUUID();
+    await auth(user);
+    const slots = await preview(form, dates);
+    assert.equal((await submit(form, dates, true, slots, request)).created, 2);
+    assert.equal((await submit(form, dates, true, slots, request)).replayed, true);
+
+    await auth(vip);
+    const vipForm = { ...payload, email: 'vip@example.test', display_title: 'ประชุมฝ่ายการศึกษา' };
+    const vipSlots = await preview(vipForm, [dates[0]]);
+    assert.equal(vipSlots[0].state, 'override');
+    await submit(vipForm, [dates[0]], false, vipSlots);
+    const vipBooking = (await history()).find((item) => item.booking_date === dates[0]);
+
+    await auth(admin);
+    const adminBookings = await history(true);
+    const weekly = adminBookings.find((item) => item.request_id === request);
+    assert.equal(await action('approve', weekly.recurring_group_id, true), 2);
+    await assert.rejects(action('approve', weekly.recurring_group_id, true), /ไม่มีรายการ/);
+    await assert.rejects(action('approve', vipBooking.id), /คิวที่ต้องสลับ/);
+    const detail = await rpc('admin_conflict_details', '$1', [vipBooking.id]);
+    const original = detail.blockers[0];
+    await rpc('admin_resolve_conflict', '$1,$2,$3',
+      [vipBooking.id, detail.version, JSON.stringify([{ id: original.id, updated_at: original.updated_at, room_id: second.id }])]);
+
+    await db.exec('reset role');
+    const outbox = () => get('select * from public.booking_email_outbox order by created_at,id');
+    const queued = await outbox();
+    assert.deepEqual(queued.map((job) => [job.kind, job.recipient, job.items.length]), [
+      ['requested', 'admin@example.test', 2], ['requested', 'admin@example.test', 1],
+      ['approved', 'user@example.test', 2], ['approved', 'vip@example.test', 1],
+    ]);
+    assert.deepEqual(queued[0].items.map((item) => item.title), [form.display_title, form.display_title]);
+    assert.equal(queued[1].items[0].status, 'conflict_pending');
+    assert.equal(queued[3].items[0].room, queued[0].items[0].room);
+
+    await db.exec(await schema('08-booking-email.sql'));
+    assert.equal((await outbox()).length, 4);
+    await db.exec('set role service_role');
+    const jobs = await get('select * from public.claim_booking_emails()');
+    assert.equal(jobs.length, 4);
+    assert.deepEqual(await get('select * from public.claim_booking_emails()'), []);
+    const finish = (job, lease, result) => rpc('finish_booking_email', '$1,$2,$3', [job.id, lease, result]);
+    await finish(jobs[0], randomUUID(), 'sent');
+    assert.deepEqual(await get('select * from public.claim_booking_emails()'), []);
+    await finish(jobs[0], jobs[0].lease_id, 'retry');
+    for (const job of jobs.slice(1)) await finish(job, job.lease_id, 'sent');
+    await db.exec('reset role');
+    assert.equal((await outbox()).filter((job) => job.sent_at).length, 3);
+    await db.query('update public.booking_email_outbox set due_at = now() where id = $1', [jobs[0].id]);
+    await db.exec('set role service_role');
+    const [retry] = await get('select * from public.claim_booking_emails()');
+    assert.equal(retry.id, jobs[0].id);
+    assert.notEqual(retry.lease_id, jobs[0].lease_id);
+    assert.deepEqual(retry.items, jobs[0].items);
+    await finish(retry, retry.lease_id, 'sent');
+
+    await auth(admin);
+    await save(false, 'admin@example.test');
+    await auth(user);
+    const disabledDate = '2099-03-16';
+    await submit(form, [disabledDate], false, await preview(form, [disabledDate]));
+    await db.exec('reset role');
+    assert.equal((await outbox()).length, 4);
+  });
+  await t.test('MailApp เริ่มส่งได้ครั้งเดียวต่องาน แม้หมดเวลาการรับงานก่อนบันทึกผล', async () => {
+    await db.exec('reset role');
+    await db.exec(await schema('09-booking-email-apps-script.sql'));
+    await db.exec(await schema('09-booking-email-apps-script.sql'));
+    const insertJob = () => db.exec(`insert into public.booking_email_outbox(event_key,kind,recipient,items)
+      values(gen_random_uuid()::text,'requested','test@example.test','[]')`);
+    await insertJob();
+    await auth(user);
+    await assert.rejects(rpc('booking_email_queue_status', '', []), /permission denied/);
+    await db.exec('set role service_role');
+    const [first] = await get('select * from public.claim_booking_emails()');
+    const begin = (id, lease) => rpc('begin_booking_email_delivery', '$1,$2', [id, lease]);
+    assert.equal(await begin(first.id, randomUUID()), false);
+    assert.equal(await begin(first.id, first.lease_id), true);
+    assert.equal(await begin(first.id, first.lease_id), false);
+    await db.exec('reset role');
+    await db.query("update public.booking_email_outbox set lease_until = now() - interval '1 second' where id = $1", [first.id]);
+    await insertJob();
+    await db.exec('set role service_role');
+    const [next] = await get('select * from public.claim_booking_emails()');
+    assert.notEqual(next.id, first.id);
+    assert.equal(await begin(next.id, next.lease_id), true);
+    await rpc('finish_booking_email', '$1,$2,$3', [next.id, next.lease_id, 'sent']);
+    assert.deepEqual(await rpc('booking_email_queue_status', '', []), { pending: 0, failed: 1 });
+    await db.exec('reset role');
+    const [unconfirmed] = await get('select last_error from public.booking_email_outbox where id = $1', [first.id]);
+    assert.equal(unconfirmed.last_error, 'delivery_unconfirmed');
+  });
 });

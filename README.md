@@ -91,3 +91,77 @@ npm run dev
 - [Deploy Supabase Edge Functions](https://supabase.com/docs/guides/functions/deploy)
 - [การตั้งค่า GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 - [การ Deploy Vite](https://vite.dev/guide/static-deploy.html)
+
+## อีเมลแจ้งเตือนด้วย Google Apps Script
+
+เมื่อมีคำขอจองใหม่ ระบบส่งถึง Admin หนึ่งคนที่ตั้งไว้ ทั้งคำขอทั่วไปและคำขอรอสลับห้อง หากจองหลายวันพร้อมกัน ระบบรวมวันไว้ในฉบับเดียว เมื่ออนุมัติสำเร็จ ระบบส่งไปยังอีเมลในรายการจอง ทั้งอนุมัติรายรายการ อนุมัติทั้งชุด และย้ายคิวเดิมพร้อมอนุมัติ รายการที่อนุมัติก่อนติดตั้งจะไม่ได้รับอีเมลย้อนหลัง
+
+ระบบส่งจากบัญชี Google ที่สร้าง Trigger และได้รับอนุญาตให้ส่งอีเมลผ่าน Apps Script จึงไม่ต้องซื้อโดเมนหรือแก้ DNS ทำงานได้แม้ปิดหน้าเว็บ ฟังก์ชันจะตรวจโควตาของบัญชีก่อนส่ง
+
+### 1. อัปเดต Supabase ในโปรเจกต์เดิม
+
+1. ใน **SQL Editor → New query** รัน `supabase/08-booking-email.sql` ทั้งไฟล์ ถ้าเคยรันสำเร็จแล้ว ให้เริ่มที่ไฟล์ถัดไป
+2. เปิด query ใหม่แล้วรัน `supabase/09-booking-email-apps-script.sql` ทั้งไฟล์ สคริปต์นี้จะยกเลิกงาน Cron ชื่อ `send-booking-emails` เดิมหากมีอยู่ วิธีนี้ให้ Google Apps Script ตั้งเวลาทำงานแทน
+3. สร้างโทเคนสุ่มด้วย **PowerShell** แล้วเก็บค่าที่แสดงไว้เพื่อใช้ซ้ำทั้งใน Supabase และ Apps Script
+
+   ```powershell
+   $bookingTokenBytes = New-Object byte[] 32
+   $bookingRandom = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+   $bookingRandom.GetBytes($bookingTokenBytes)
+   [Convert]::ToBase64String($bookingTokenBytes)
+   $bookingRandom.Dispose()
+   ```
+
+4. ใน **Edge Functions → Secrets** ตั้งค่าสองรายการนี้
+
+   | ชื่อ | ค่า |
+   | --- | --- |
+   | `BOOKING_EMAIL_WORKER_TOKEN` | โทเคนสุ่มจากข้อ 3 |
+   | `BOOKING_APP_URL` | `https://ped-siriraj.github.io/meeting-room-booking/` หรือ URL จริงของเว็บ |
+
+5. ใน **Edge Functions → Deploy a new function → Via Editor** ตั้งชื่อ `send-booking-emails` แล้ววางเนื้อหาไฟล์ `supabase/functions/send-booking-emails/index.ts` แทนโค้ดตัวอย่างทั้งไฟล์ จากนั้น Deploy และปิด **Verify JWT** เฉพาะฟังก์ชันนี้ ฟังก์ชันจะตรวจโทเคนเฉพาะของระบบทุกครั้ง ถ้าเคยสร้างฟังก์ชันชื่อนี้ไว้สำหรับ Resend ให้แก้โค้ดและ deploy ฟังก์ชันเดิม
+
+ใช้ Project URL ของ Supabase เพื่อสร้างลิงก์ตัวเชื่อม โทเคนสำหรับตัวเชื่อมเป็นคนละค่ากับ Supabase API key เก็บเฉพาะใน **Edge Functions Secrets** และ **Apps Script Script properties** และจำกัดสิทธิ์แก้ไขโปรเจกต์ Apps Script ให้เฉพาะผู้ดูแลที่เกี่ยวข้อง
+
+### 2. ตั้ง Google Apps Script
+
+1. เปิด [Google Apps Script](https://script.google.com/home) ด้วยบัญชี Google Workspace ของหน่วยงานที่อนุญาตให้ใช้ส่งอีเมล สร้าง **New project** ตั้งชื่อ เช่น **Meeting Room Email** แล้วคัดลอกไฟล์ `apps-script/Code.gs` ไปแทนโค้ดทั้งหมดใน `Code.gs` แล้วกด Save
+2. เปิด **Project Settings → Script properties → Add script property** เพิ่มสองค่า
+
+   | ชื่อ | ค่า |
+   | --- | --- |
+   | `BOOKING_EMAIL_ENDPOINT` | Project URL ของ Supabase ต่อท้ายด้วย `/functions/v1/send-booking-emails` เช่น `https://YOUR_PROJECT_REF.supabase.co/functions/v1/send-booking-emails` |
+   | `BOOKING_EMAIL_WORKER_TOKEN` | โทเคนเดียวกับที่ตั้งใน Supabase Edge Functions Secrets |
+
+3. กลับหน้า **Editor** เลือกฟังก์ชัน `checkBookingEmailSetup` แล้วกด **Run** ให้สิทธิ์กับบัญชีที่ต้องการใช้ส่งอีเมล เมื่อเชื่อมต่อได้ **Execution log** จะแสดงจำนวนงานรอส่ง งานส่งไม่สำเร็จ และโควตาที่เหลือ การตรวจนี้ไม่ส่งอีเมลจริง
+4. ไป **Triggers → Add Trigger** เลือกฟังก์ชัน `sendQueuedBookingEmails` จากนั้นเลือก **Time-driven → Minutes timer → Every 5 minutes** แล้วกด Save ใช้ Trigger เพียงหนึ่งรายการที่สร้างจากบัญชีผู้ส่ง
+
+Apps Script ชุดนี้ทำงานจาก Trigger ในโปรเจกต์ จึงตั้งค่าได้จาก Editor โดยไม่ต้อง Deploy เป็น Web App ดูคู่มือ [สร้าง Trigger](https://developers.google.com/apps-script/guides/triggers/installable) และ [โควตาการส่ง](https://developers.google.com/apps-script/guides/services/quotas)
+
+### 3. อัปเดตโค้ดขึ้น GitHub
+
+คัดลอกไฟล์ด้านล่างจาก ZIP ไปวางที่พาธเดียวกันในโปรเจกต์เดิม
+
+- `src/BookingRules.jsx`, `src/main.jsx`, `README.md`
+- `supabase/config.toml`, `supabase/08-booking-email.sql`, `supabase/09-booking-email-apps-script.sql`
+- `supabase/functions/send-booking-emails/index.ts`, `apps-script/Code.gs`
+- `tests/booking.test.js`, `tests/booking-email-worker.test.js`
+
+จาก Git Bash ในโฟลเดอร์โปรเจกต์ รันทีละบรรทัด
+
+```bash
+git status --short
+git add -- README.md src/BookingRules.jsx src/main.jsx supabase/config.toml supabase/08-booking-email.sql supabase/09-booking-email-apps-script.sql supabase/functions/send-booking-emails/index.ts apps-script/Code.gs tests/booking.test.js tests/booking-email-worker.test.js
+git commit -m "Send booking notifications with Google Apps Script"
+git push origin main
+```
+
+ถ้าเคยอัปโหลดไฟล์ `supabase/09-booking-email-cron.sql` จากชุด Resend แล้ว ให้เอาไฟล์เดิมออกจาก repository ด้วย `git rm -- supabase/09-booking-email-cron.sql` ก่อน commit เพื่อให้โค้ดมีขั้นตอนตั้งเวลาชุดเดียว
+
+### 4. เปิดใช้งานและทดสอบ
+
+1. รอให้ **GitHub Actions → Deploy to GitHub Pages** สำเร็จ แล้วเปิดเว็บ เข้าบัญชี Admin ไปที่ **ตั้งค่าเวลาจอง → อีเมลแจ้งเตือน** เปิดสวิตช์ ใส่อีเมล Admin ที่จะรับคำขอใหม่หนึ่งคน แล้วบันทึก
+2. ใช้บัญชีทดสอบส่งคำขอจองหนึ่งรายการ รอรอบ Trigger ถัดไปและตรวจอีเมลของ Admin จากนั้นอนุมัติรายการแล้วตรวจอีเมลผู้จอง สามารถกด Run ฟังก์ชัน `sendQueuedBookingEmails` ใน Apps Script เพื่อเดินคิวทันทีในช่วงทดสอบ การกด Run จะส่งอีเมลจริงสำหรับงานที่รออยู่
+3. ถ้าอีเมลไม่มา ให้ตรวจ **Apps Script → Executions** และรัน `checkBookingEmailSetup` ดูโควตากับสถานะคิว ถ้าได้ HTTP 401 ให้ตรวจโทเคนกับ Verify JWT หากได้ HTTP 503 ให้ตรวจว่าไฟล์ SQL สองไฟล์รันครบแล้ว
+
+หากสคริปต์ถูกขัดจังหวะหลังเริ่มเรียก MailApp ระบบจะเก็บงานไว้ตรวจสอบโดยไม่ส่งรายการที่ยืนยันผลไม่ได้ซ้ำ ตรวจกล่องจดหมายและประวัติการทำงานก่อนส่งใหม่ด้วยตนเอง
